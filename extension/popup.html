@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HireShield</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-shell">
+    <header class="popup-header">
+      <div class="brand">
+        <span class="badge">HS</span>
+        <div>
+          <h1>HireShield</h1>
+          <p>Scam &amp; Fraud Intelligence</p>
+        </div>
+      </div>
+      <div class="header-status">
+        <span id="auth-status" class="auth-status disconnected">Guest</span>
+        <span class="live-dot" title="ML Service Connected" id="ml-status"></span>
+      </div>
+    </header>
+
+    <main class="popup-body">
+      <div class="quick-action-bar">
+        <button id="btn-grab-selection" class="btn-secondary" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <span>Grab Selected Text</span>
+        </button>
+      </div>
+
+      <textarea
+        id="job-text-input"
+        rows="5"
+        placeholder="Paste job description text, requirements, or contact info here..."
+      ></textarea>
+
+      <button id="btn-scan" class="btn-primary" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+        </svg>
+        <span>Scan Posting with AI</span>
+      </button>
+
+      <div id="scan-loading" class="scan-loading hidden">
+        <div class="spinner"></div>
+        <span>Analyzing text &amp; red flags...</span>
+      </div>
+
+      <div id="result-box" class="result-box hidden">
+        <div class="result-top">
+          <span id="verdict-stamp" class="verdict-stamp"></span>
+          <span id="confidence-score" class="confidence-score"></span>
+        </div>
+        <div id="risk-score-row" class="risk-score-row hidden"></div>
+        <p id="result-summary" class="result-summary"></p>
+        <div id="ai-summary-box" class="ai-summary-box hidden"></div>
+        <div id="red-flags-container" class="red-flags-container"></div>
+        <p id="result-disclaimer" class="result-disclaimer hidden"></p>
+      </div>
+    </main>
+
+    <footer class="popup-footer">
+      <div class="auth-controls">
+        <span id="auth-footer-status" class="auth-status disconnected">Guest Mode</span>
+        <button id="login-btn" class="btn-link" type="button">Sync Web App</button>
+      </div>
+      <a href="http://localhost:5173" target="_blank" rel="noreferrer" class="footer-link">
+        Open HireShield App &rarr;
+      </a>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

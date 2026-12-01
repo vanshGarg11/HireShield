@@ -1,0 +1,22 @@
+{
+  "name": "fake-job-detection-platform",
+  "version": "2.0.0",
+  "description": "Enterprise-Grade AI Fake Job & Recruitment Scam Detection Platform",
+  "scripts": {
+    "start:backend": "node backend/index.js",
+    "start:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "test:ml": "python test_ml_value.py",
+    "test:pipeline": "python test_pipeline.py",
+    "test": "python test_pipeline.py"
+  },
+  "keywords": [
+    "ai",
+    "nlp",
+    "scam-detection",
+    "fake-job-detection",
+    "machine-learning"
+  ],
+  "author": "JobVerify Team",
+  "license": "MIT"
+}
