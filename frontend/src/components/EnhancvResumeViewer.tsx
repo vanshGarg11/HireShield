@@ -3,30 +3,35 @@ import type { ResumeMatchResult, ResumeAuditIssue, HighlightToken, KeywordLineOp
 import { parseResumeDocument } from '../lib/resumeParser'
 import { addKeywordWithAiApi } from '../lib/api'
 import { MultiAtsSimulator } from './MultiAtsSimulator'
+import { InteractivePdfViewer } from './InteractivePdfViewer'
 import { IconCheckCircle, IconAlertTriangle } from './Icons'
 
 type EnhancvResumeViewerProps = {
   resumeText: string
   setResumeText: React.Dispatch<React.SetStateAction<string>>
   matchResult: ResumeMatchResult
+  resumeFileUrl?: string | null
+  resumeFileName?: string | null
   token?: string
   jobText?: string
   jobTitle?: string
   isPremium?: boolean
   onUnlockFullReview?: () => void
-  onRecalculate?: () => void
+  onRecalculate?: (updatedText?: string) => void
   onAddSkill?: (skill: string) => void
   onInsertKeywordLine?: (section: TailorSection, line: string, keyword: string) => void
   onSwitchToBuilder?: () => void
 }
 
-type RightViewMode = 'formatted' | 'multi_ats' | 'audit_cards' | 'raw_text'
+type RightViewMode = 'original_pdf' | 'formatted' | 'multi_ats' | 'audit_cards' | 'raw_text'
 type HighlightFilter = 'all' | 'matched' | 'metric' | 'weak_verb' | 'power_verb' | 'cliche'
 
 export const EnhancvResumeViewer: React.FC<EnhancvResumeViewerProps> = ({
   resumeText,
   setResumeText,
   matchResult,
+  resumeFileUrl = null,
+  resumeFileName = null,
   token = '',
   jobText = '',
   jobTitle = '',
@@ -37,7 +42,15 @@ export const EnhancvResumeViewer: React.FC<EnhancvResumeViewerProps> = ({
   onInsertKeywordLine,
   onSwitchToBuilder
 }) => {
-  const [rightViewMode, setRightViewMode] = useState<RightViewMode>('formatted')
+  const [rightViewMode, setRightViewMode] = useState<RightViewMode>(() =>
+    resumeFileUrl ? 'original_pdf' : 'formatted'
+  )
+
+  React.useEffect(() => {
+    if (resumeFileUrl && rightViewMode === 'formatted') {
+      setRightViewMode('original_pdf')
+    }
+  }, [resumeFileUrl])
   const [hlFilter, setHlFilter] = useState<HighlightFilter>('all')
   const [activeCategoryTab, setActiveCategoryTab] = useState<'content' | 'keywords' | 'format'>('content')
   const [activePopover, setActivePopover] = useState<{
@@ -468,6 +481,15 @@ export const EnhancvResumeViewer: React.FC<EnhancvResumeViewerProps> = ({
 
           {/* View Mode Tabs */}
           <div className="enhancv-sheet-tabs">
+            {resumeFileUrl && (
+              <button
+                type="button"
+                className={`enhancv-sheet-tab-btn ${rightViewMode === 'original_pdf' ? 'active' : ''}`}
+                onClick={() => setRightViewMode('original_pdf')}
+              >
+                📑 Original PDF File
+              </button>
+            )}
             <button
               type="button"
               className={`enhancv-sheet-tab-btn ${rightViewMode === 'formatted' ? 'active' : ''}`}
@@ -626,7 +648,7 @@ export const EnhancvResumeViewer: React.FC<EnhancvResumeViewerProps> = ({
             )}
           </div>
         )}
-        {rightViewMode === 'formatted' && (isPremium || matchResult.isPremium) && (
+        {(rightViewMode === 'formatted' || rightViewMode === 'original_pdf') && (isPremium || matchResult.isPremium) && (
           <div className="enhancv-hl-control-bar" style={{ marginTop: '-4px' }}>
             <div className="enhancv-hl-filters">
               <button
@@ -663,6 +685,32 @@ export const EnhancvResumeViewer: React.FC<EnhancvResumeViewerProps> = ({
               Click any highlighted keyword on your resume for 1-click fixes
             </span>
           </div>
+        )}
+
+        {/* ── VIEW 0: EXACT UPLOADED PDF FILE WITH HIGHLIGHTS & DIRECT EDIT ── */}
+        {rightViewMode === 'original_pdf' && resumeFileUrl && (
+          <InteractivePdfViewer
+            fileUrl={resumeFileUrl}
+            fileName={resumeFileName}
+            highlightRegex={highlightRegex}
+            tokenMap={tokenMap}
+            resumeText={resumeText}
+            onReplaceText={(oldText, newText) => {
+              let updated = resumeText
+              if (resumeText.includes(oldText)) {
+                updated = resumeText.replace(oldText, newText)
+              } else {
+                const escaped = oldText.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+                const rx = new RegExp(escaped, 'i')
+                updated = rx.test(resumeText)
+                  ? resumeText.replace(rx, newText)
+                  : `${resumeText.trim()}\n${newText}`
+              }
+              setResumeText(updated)
+              return updated
+            }}
+            onRecalculate={onRecalculate}
+          />
         )}
 
         {/* ── VIEW 1: AUTHENTIC FORMATTED RESUME SHEET ── */}

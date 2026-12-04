@@ -90,9 +90,40 @@ export async function parseDocumentText(file: File, token?: string): Promise<str
       for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i)
         const textContent = await page.getTextContent()
-        const pageText = textContent.items
-          .map((item: any) => item.str || '')
-          .join(' ')
+        const lines: string[] = []
+        let currentLine: string[] = []
+        let lastY: number | null = null
+
+        for (const rawItem of textContent.items as any[]) {
+          const str: string = rawItem?.str ?? ''
+          const y: number | null = Array.isArray(rawItem?.transform) ? rawItem.transform[5] : null
+
+          if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+            const lineText = currentLine.join(' ').replace(/\s+/g, ' ').trim()
+            if (lineText) lines.push(lineText)
+            currentLine = []
+          }
+
+          if (str.trim()) {
+            currentLine.push(str.trim())
+          }
+
+          if (y !== null) {
+            lastY = y
+          }
+
+          if (rawItem?.hasEOL) {
+            const lineText = currentLine.join(' ').replace(/\s+/g, ' ').trim()
+            if (lineText) lines.push(lineText)
+            currentLine = []
+            lastY = null
+          }
+        }
+
+        const tail = currentLine.join(' ').replace(/\s+/g, ' ').trim()
+        if (tail) lines.push(tail)
+
+        const pageText = lines.join('\n')
         if (pageText.trim()) {
           textParts.push(pageText)
         }

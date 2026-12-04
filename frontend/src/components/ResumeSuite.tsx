@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect } from 'react'
-import type { ResumeBuilderData, ResumeMatchResult, TailorChangeItem, TailorSection, KeywordLineOption } from '../types'
+import { useState, useRef, useEffect, useMemo } from 'react'
+import type { ResumeBuilderData, ResumeMatchResult, TailorChangeItem, TailorSection, KeywordLineOption, HighlightToken } from '../types'
 import {
   matchResumeWithJD,
   getPremiumStatus,
@@ -19,6 +19,7 @@ import { parseDocumentText } from '../lib/documentParser'
 import { parseResumeDocument } from '../lib/resumeParser'
 import { IconFileText, IconPrinter, IconUpload, IconCheckCircle, IconAlertTriangle } from './Icons'
 import { EnhancvResumeViewer } from './EnhancvResumeViewer'
+import { InteractivePdfViewer } from './InteractivePdfViewer'
 import { MultiAtsSimulator } from './MultiAtsSimulator'
 import { ResumeUpgradeModal } from './ResumeUpgradeModal'
 import { TemplateGallery } from './TemplateGallery'
@@ -180,7 +181,11 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
   const [jdFileParsing, setJdFileParsing] = useState(false)
   const [jdFileName, setJdFileName] = useState<string | null>(null)
   const [resumeFileParsing, setResumeFileParsing] = useState(false)
-  const [resumeFileName, setResumeFileName] = useState<string | null>(null)
+  const [resumeFileName, setResumeFileName] = useState<string | null>(() => initialDraft?.resumeFileName ?? null)
+  const [resumeFileUrl, setResumeFileUrl] = useState<string | null>(() => initialDraft?.resumeFileUrl ?? null)
+  const [builderPreviewMode, setBuilderPreviewMode] = useState<'original_pdf' | 'template'>(() =>
+    initialDraft?.resumeFileUrl ? 'original_pdf' : 'template'
+  )
   const [uploadNotice, setUploadNotice] = useState<string>('')
 
   const jdFileInputRef = useRef<HTMLInputElement>(null)
@@ -229,6 +234,35 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
     setResumeFileParsing(true)
     setResumeFileName(file.name)
     setUploadNotice('')
+
+    // Preserve a persistent Data URL (for <=2MB PDFs) or Object URL so Resume Viewer keeps the exact original file
+    const isPdf = file.type.includes('pdf') || file.name.toLowerCase().endsWith('.pdf')
+    if (isPdf) {
+      setBuilderPreviewMode('original_pdf')
+      if (file.size <= 2 * 1024 * 1024) {
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setResumeFileUrl(prev => {
+              if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev)
+              return reader.result as string
+            })
+          }
+        }
+        reader.readAsDataURL(file)
+      } else {
+        setResumeFileUrl(prev => {
+          if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev)
+          return URL.createObjectURL(file)
+        })
+      }
+    } else {
+      setResumeFileUrl(prev => {
+        if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev)
+        return null
+      })
+    }
+
     try {
       const extracted = await parseDocumentText(file, token)
       if (extracted.trim()) {
@@ -249,21 +283,35 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
 
   // Resume Builder State
   const [builderData, setBuilderData] = useState<ResumeBuilderData>(() => initialDraft?.builderData ?? emptyBuilderData)
+  const [syncedBaselineData, setSyncedBaselineData] = useState<ResumeBuilderData | null>(
+    () => initialDraft?.syncedBaselineData ?? initialDraft?.builderData ?? null
+  )
   const [newSkillInput, setNewSkillInput] = useState('')
   const [builderSyncNotice, setBuilderSyncNotice] = useState<string>('')
   const [hasUnsavedWork, setHasUnsavedWork] = useState(false)
 
   useEffect(() => {
     try {
+      const persistablePdfUrl = resumeFileUrl && resumeFileUrl.startsWith('data:') ? resumeFileUrl : null
       sessionStorage.setItem(
         DRAFT_STORAGE_KEY,
-        JSON.stringify({ resumeText, jobText, jobTitle, targetCompany, builderData, matchResult })
+        JSON.stringify({
+          resumeText,
+          jobText,
+          jobTitle,
+          targetCompany,
+          builderData,
+          syncedBaselineData,
+          matchResult,
+          resumeFileName,
+          resumeFileUrl: persistablePdfUrl
+        })
       )
     } catch {}
     if (resumeText.trim() || builderData.fullName.trim() || builderData.experience.some(e => e.company || e.description)) {
       setHasUnsavedWork(true)
     }
-  }, [resumeText, jobText, jobTitle, targetCompany, builderData, matchResult])
+  }, [resumeText, jobText, jobTitle, targetCompany, builderData, syncedBaselineData, matchResult, resumeFileName, resumeFileUrl])
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -275,6 +323,69 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [hasUnsavedWork])
+
+  const builderTokenMap = useMemo(() => {
+    const map = new Map<string, HighlightToken>()
+    const tokens = matchResult?.highlightTokens || []
+    const sorted = [...tokens].sort((a, b) => b.text.length - a.text.length)
+    sorted.forEach(t => {
+      const lower = t.text.toLowerCase()
+      if (!map.has(lower)) map.set(lower, t)
+    })
+    return map
+  }, [matchResult])
+
+  const builderHighlightRegex = useMemo(() => {
+    const words = Array.from(builderTokenMap.keys())
+    if (words.length === 0) return null
+    const escaped = words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    return new RegExp(`(\\b(?:${escaped.join('|')})\\b)`, 'gi')
+  }, [builderTokenMap])
+
+  const builderFieldReplacements = useMemo(() => {
+    if (!syncedBaselineData) return []
+    const pairs: Array<{ from: string; to: string }> = []
+    const addPair = (from?: string, to?: string) => {
+      const f = (from || '').trim()
+      const t = (to || '').trim()
+      if (f && t !== f) pairs.push({ from: f, to: t })
+    }
+    addPair(syncedBaselineData.fullName, builderData.fullName)
+    addPair(syncedBaselineData.title, builderData.title)
+    addPair(syncedBaselineData.email, builderData.email)
+    addPair(syncedBaselineData.phone, builderData.phone)
+    addPair(syncedBaselineData.location, builderData.location)
+    addPair(syncedBaselineData.website, builderData.website)
+    addPair(syncedBaselineData.summary, builderData.summary)
+
+    syncedBaselineData.experience.forEach((orig, i) => {
+      const cur = builderData.experience[i]
+      if (!cur) return
+      addPair(orig.company, cur.company)
+      addPair(orig.role, cur.role)
+      addPair(orig.startDate, cur.startDate)
+      addPair(orig.endDate, cur.endDate)
+      addPair(orig.description, cur.description)
+    })
+
+    syncedBaselineData.education.forEach((orig, i) => {
+      const cur = builderData.education[i]
+      if (!cur) return
+      addPair(orig.institution, cur.institution)
+      addPair(orig.degree, cur.degree)
+      addPair(orig.year, cur.year)
+    })
+
+    ;(syncedBaselineData.projects || []).forEach((orig, i) => {
+      const cur = (builderData.projects || [])[i]
+      if (!cur) return
+      addPair(orig.name, cur.name)
+      addPair(orig.tech, cur.tech)
+      addPair(orig.description, cur.description)
+    })
+
+    return pairs
+  }, [syncedBaselineData, builderData])
 
   const handleGlobalBack = () => {
     if (subTabHistory.length > 1) {
@@ -364,6 +475,7 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
     if (!raw) return
     const nextData = buildSyncedDataFromText(raw, builderData)
     setBuilderData(nextData)
+    setSyncedBaselineData(JSON.parse(JSON.stringify(nextData)))
     setBuilderSyncNotice('✓ Successfully synchronized content from your parsed resume into the Resume Maker!')
     setTimeout(() => setBuilderSyncNotice(''), 4500)
   }
@@ -599,18 +711,19 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
     }
   }
 
-  const handleRunMatch = async (e?: React.FormEvent) => {
+  const handleRunMatch = async (e?: React.FormEvent, overrideResumeText?: string) => {
     if (e) e.preventDefault()
-    if (!resumeText.trim() || !jobText.trim() || matching) return
+    const targetResume = (overrideResumeText ?? resumeText).trim()
+    if (!targetResume || !jobText.trim() || matching) return
 
     // Auto-sync parsed content into builder as well
-    syncResumeTextToBuilder(resumeText)
+    syncResumeTextToBuilder(targetResume)
 
     setMatching(true)
     setMatcherError('')
 
     try {
-      const res = await matchResumeWithJD(token, resumeText.trim(), jobText.trim(), jobTitle.trim())
+      const res = await matchResumeWithJD(token, targetResume, jobText.trim(), jobTitle.trim())
       setMatchResult(res)
     } catch (err) {
       setMatcherError(err instanceof Error ? err.message : 'Failed to analyze resume match.')
@@ -1812,6 +1925,8 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
               resumeText={resumeText}
               setResumeText={setResumeText}
               matchResult={matchResult}
+              resumeFileUrl={resumeFileUrl}
+              resumeFileName={resumeFileName}
               token={token}
               jobText={jobText}
               jobTitle={jobTitle}
@@ -1820,7 +1935,7 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
                 setUpgradeReason('Unlock full line-by-line review, all issues, and missing keyword suggestions (₹99 one-time).')
                 setUpgradeModalOpen(true)
               }}
-              onRecalculate={() => handleRunMatch()}
+              onRecalculate={(updatedText?: string) => handleRunMatch(undefined, updatedText)}
               onAddSkill={handleAddSkillToResume}
               onInsertKeywordLine={handleInsertKeywordLineIntoBoth}
               onSwitchToBuilder={handleImproveInBuilder}
@@ -3027,70 +3142,120 @@ export const ResumeSuite = ({ token, initialJdText = '', initialJobTitle = '', i
             </fieldset>
           </div>
 
-          {/* Right: Sticky Template Gallery + White A4/Letter Paper Preview */}
+          {/* Right: Sticky Original PDF Editor or Template Gallery + Paper Preview */}
           <div className="builder-sticky-preview">
-            <TemplateGallery
-              selectedTemplate={selectedTemplate}
-              selectedAccent={selectedAccent}
-              paperSize={paperSize}
-              resumeTier={resumeTier}
-              onSelectTemplate={handleSelectTemplate}
-              onSelectAccent={setSelectedAccent}
-              onSelectPaperSize={setPaperSize}
-            />
-
-            {builderPlaceholders.length > 0 && (
-              <div
-                style={{
-                  background: 'rgba(245, 158, 11, 0.1)',
-                  border: '1px solid rgba(245, 158, 11, 0.35)',
-                  borderRadius: '8px',
-                  padding: '10px 12px',
-                  fontSize: '12px',
-                  color: 'var(--warn)',
-                  lineHeight: 1.45
-                }}
-              >
-                <strong>⚠ Placeholder(s) detected:</strong> Replace {builderPlaceholders.join(', ')} with your real metrics (or remove them) before exporting to PDF. Placeholders are excluded from your ATS Impact score.
+            {resumeFileUrl && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                <button
+                  type="button"
+                  className={builderPreviewMode === 'original_pdf' ? 'btn-primary' : 'btn-secondary'}
+                  style={{ height: '32px', fontSize: '12px', padding: '0 12px' }}
+                  onClick={() => setBuilderPreviewMode('original_pdf')}
+                >
+                  📑 Edit Original PDF
+                </button>
+                <button
+                  type="button"
+                  className={builderPreviewMode === 'template' ? 'btn-primary' : 'btn-secondary'}
+                  style={{ height: '32px', fontSize: '12px', padding: '0 12px' }}
+                  onClick={() => setBuilderPreviewMode('template')}
+                >
+                  📄 Template Preview
+                </button>
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                Active: <strong style={{ color: 'var(--text-main)' }}>{selectedTemplateMeta?.name}</strong> ({paperSize})
-              </span>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={builderPlaceholders.length > 0}
-                onClick={() => {
-                  if (isProFormatLocked) {
-                    setUpgradeReason(`Subscribe (₹99 one-time) to export "${selectedTemplateMeta?.name}" as PDF.`)
-                    setUpgradeModalOpen(true)
-                    return
+            {resumeFileUrl && builderPreviewMode === 'original_pdf' ? (
+              <InteractivePdfViewer
+                fileUrl={resumeFileUrl}
+                fileName={resumeFileName}
+                highlightRegex={builderHighlightRegex}
+                tokenMap={builderTokenMap}
+                resumeText={resumeText}
+                fieldReplacements={builderFieldReplacements}
+                onReplaceText={(oldText, newText) => {
+                  let updated = resumeText
+                  if (resumeText.includes(oldText)) {
+                    updated = resumeText.replace(oldText, newText)
+                  } else {
+                    const escaped = oldText.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+                    const rx = new RegExp(escaped, 'i')
+                    updated = rx.test(resumeText)
+                      ? resumeText.replace(rx, newText)
+                      : `${resumeText.trim()}\n${newText}`
                   }
-                  handlePrintResume()
+                  setResumeText(updated)
+                  syncResumeTextToBuilder(updated)
+                  return updated
                 }}
-              >
-                <IconPrinter size={14} />
-                <span>
-                  {builderPlaceholders.length > 0
-                    ? '⚠ Replace [X%] Placeholders to Export'
-                    : isProFormatLocked
-                    ? '🔒 Unlock ₹99 to Export PDF'
-                    : `Print / Save ${paperSize} PDF`}
-                </span>
-              </button>
-            </div>
+                onRecalculate={(updatedText?: string) => handleRunMatch(undefined, updatedText)}
+              />
+            ) : (
+              <>
+                <TemplateGallery
+                  selectedTemplate={selectedTemplate}
+                  selectedAccent={selectedAccent}
+                  paperSize={paperSize}
+                  resumeTier={resumeTier}
+                  onSelectTemplate={handleSelectTemplate}
+                  onSelectAccent={setSelectedAccent}
+                  onSelectPaperSize={setPaperSize}
+                />
 
-            <ResumeTemplateSheet
-              id="active-printable-resume-sheet"
-              data={builderData}
-              templateId={selectedTemplate}
-              accentHex={selectedAccent}
-              paperSize={paperSize}
-              isWatermarked={isProFormatLocked}
-            />
+                {builderPlaceholders.length > 0 && (
+                  <div
+                    style={{
+                      background: 'rgba(245, 158, 11, 0.1)',
+                      border: '1px solid rgba(245, 158, 11, 0.35)',
+                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      fontSize: '12px',
+                      color: 'var(--warn)',
+                      lineHeight: 1.45
+                    }}
+                  >
+                    <strong>⚠ Placeholder(s) detected:</strong> Replace {builderPlaceholders.join(', ')} with your real metrics (or remove them) before exporting to PDF. Placeholders are excluded from your ATS Impact score.
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    Active: <strong style={{ color: 'var(--text-main)' }}>{selectedTemplateMeta?.name}</strong> ({paperSize})
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={builderPlaceholders.length > 0}
+                    onClick={() => {
+                      if (isProFormatLocked) {
+                        setUpgradeReason(`Subscribe (₹99 one-time) to export "${selectedTemplateMeta?.name}" as PDF.`)
+                        setUpgradeModalOpen(true)
+                        return
+                      }
+                      handlePrintResume()
+                    }}
+                  >
+                    <IconPrinter size={14} />
+                    <span>
+                      {builderPlaceholders.length > 0
+                        ? '⚠ Replace [X%] Placeholders to Export'
+                        : isProFormatLocked
+                        ? '🔒 Unlock ₹99 to Export PDF'
+                        : `Print / Save ${paperSize} PDF`}
+                    </span>
+                  </button>
+                </div>
+
+                <ResumeTemplateSheet
+                  id="active-printable-resume-sheet"
+                  data={builderData}
+                  templateId={selectedTemplate}
+                  accentHex={selectedAccent}
+                  paperSize={paperSize}
+                  isWatermarked={isProFormatLocked}
+                />
+              </>
+            )}
 
             {/* ATS Readability Estimate */}
             <div style={{ marginTop: '12px' }}>
