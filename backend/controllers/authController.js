@@ -76,8 +76,17 @@ const requestSignupOtp = async (req, res) => {
 
     const mailResult = await sendOtpEmail(email, otp, 'Signup Verification');
 
+    if (!mailResult.sent && process.env.NODE_ENV === 'production') {
+      pendingSignupOtps.delete(email);
+      return res.status(503).json({
+        error: 'Unable to send verification email right now. Please try again in a moment.'
+      });
+    }
+
     return res.status(200).json({
-      message: 'Verification code sent to your email address.',
+      message: mailResult.sent
+        ? 'Verification code sent to your email address.'
+        : 'Verification code generated (local dev mode).',
       expiresInMinutes: Math.round(OTP_TTL_MS / 60000),
       ...(process.env.NODE_ENV !== 'production' && mailResult.devOtp ? { devOtp: mailResult.devOtp } : {})
     });
