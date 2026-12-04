@@ -221,8 +221,8 @@ export const SignupPage = ({
                   id="signup-password"
                   autoComplete="new-password"
                   disabled={loading}
-                  minLength={4}
-                  placeholder="Min 4 characters"
+                  minLength={8}
+                  placeholder="Min 8 chars (letter + number)"
                   required
                   type={showPassword ? 'text' : 'password'}
                   value={password}
