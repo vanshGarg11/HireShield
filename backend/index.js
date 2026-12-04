@@ -5,6 +5,8 @@ const cors = require('cors');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const { initDb, getDbMode, pool } = require('./config/db');
+const { createRateLimiter } = require('./middleware/rateLimit');
+const { startBackupScheduler } = require('./utils/backup');
 const authRoutes = require('./routes/authRoutes');
 const scanRoutes = require('./routes/scanRoutes');
 const verifyRoutes = require('./routes/verifyRoutes');
@@ -12,6 +14,7 @@ const statsRoutes = require('./routes/statsRoutes');
 const resumeRoutes = require('./routes/resumeRoutes');
 const chatRoutes = require('./routes/chatRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
+const adminRoutes = require('./routes/adminRoutes');
 const { handleWebhook } = require('./controllers/paymentController');
 
 const app = express();
@@ -21,11 +24,30 @@ const isProd = process.env.NODE_ENV === 'production';
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
+// ── HTTPS Enforcement in Production ──
+app.use((req, res, next) => {
+  if (isProd && req.path !== '/health') {
+    const proto = req.headers['x-forwarded-proto'];
+    if (proto && proto.split(',')[0].trim() === 'http') {
+      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+    }
+  }
+  next();
+});
+
 // ── Security Headers ──
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+  );
+  if (isProd || req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+  }
   next();
 });
 
@@ -68,12 +90,20 @@ app.use(cors({
     if (isAllowedOrigin(origin)) {
       return callback(null, true);
     }
-    const err = new Error(`Origin not allowed by CORS: ${origin}`);
+    const err = new Error('Origin not allowed by CORS');
     err.status = 403;
     return callback(err);
   },
   credentials: true
 }));
+
+const globalApiLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: 'Too many requests. Please slow down and try again.'
+});
+app.use('/api', globalApiLimiter);
+
 // Raw body required for Razorpay webhook HMAC-SHA256 verification
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), handleWebhook);
 app.use(bodyParser.json({ limit: '10mb' }));
@@ -86,6 +116,7 @@ app.use('/api', statsRoutes);
 app.use('/api', resumeRoutes);
 app.use('/api', chatRoutes);
 app.use('/api', paymentRoutes);
+app.use('/api', adminRoutes);
 
 // ── System Health Check ──
 app.get('/health', (req, res) => {
@@ -93,13 +124,12 @@ app.get('/health', (req, res) => {
     status: 'ok',
     service: 'jobverify-backend',
     version: '2.0.0',
-    environment: process.env.NODE_ENV || 'development',
     dbMode: getDbMode(),
     timestamp: new Date().toISOString()
   });
 });
 
-// ── Global Error Handling ──
+// ── Global Error Handling (never leak internal details to clients) ──
 app.use((err, req, res, next) => {
   const status = err.status || 500;
   if (status >= 500) {
@@ -108,8 +138,7 @@ app.use((err, req, res, next) => {
     console.warn(`[HTTP ${status}] ${err.message}`);
   }
   res.status(status).json({
-    error: status >= 500 ? 'Internal server error' : err.message,
-    ...(isProd || status < 500 ? {} : { message: err.message })
+    error: status >= 500 ? 'Internal server error' : err.message
   });
 });
 
@@ -117,6 +146,7 @@ app.use((err, req, res, next) => {
 let server = null;
 initDb()
   .then(() => {
+    startBackupScheduler();
     server = app.listen(PORT, () => {
       console.log(`[SERVER] JobVerify Enterprise Gateway running on port ${PORT} (${getDbMode()})`);
     });

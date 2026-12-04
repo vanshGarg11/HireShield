@@ -1,4 +1,5 @@
 const API_BASE = 'http://localhost:3001'
+const WEB_APP_URL = 'https://hire-shield-seven.vercel.app'
 
 async function getAuthToken() {
   return await chrome.storage.local.get('authToken').then(r => r.authToken)
@@ -44,7 +45,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function trySyncFromWebApp(silent = false) {
     try {
       const tabs = await chrome.tabs.query({
-        url: ['*://localhost:5173/*', '*://127.0.0.1:5173/*']
+        url: ['https://hire-shield-seven.vercel.app/*', '*://localhost:5173/*', '*://127.0.0.1:5173/*']
       })
 
       if (tabs && tabs.length > 0) {
@@ -110,7 +111,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       showToast('Opening HireShield Web App...')
-      chrome.tabs.create({ url: 'http://localhost:5173' })
+      chrome.tabs.create({ url: WEB_APP_URL })
     })
   }
 

@@ -1,8 +1,7 @@
-const jwt = require('jsonwebtoken');
 const { db } = require('../config/db');
-const { JWT_SECRET } = require('../utils/crypto');
-const { analyzeRiskText, applyRiskOverlay, isUnreadableDocumentText, isInformalOrNonJobText } = require('../utils/riskHeuristics');
+const { analyzeRiskText, applyRiskOverlay, isUnreadableDocumentText } = require('../utils/riskHeuristics');
 const { isAiEnabled, getModel, generateJson } = require('../utils/aiClient');
+const { parsePositiveInt, isSafePublicHttpUrl } = require('../utils/validate');
 
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://127.0.0.1:8000';
 
@@ -252,9 +251,13 @@ const scanPosting = async (req, res) => {
       return res.json({
         scanId: savedScan.id,
         verdict: savedScan.verdict,
+        verdict_label: mapVerdictLabel(savedScan.verdict),
         confidence: savedScan.confidence_score || savedScan.confidence,
+        risk_score: fallbackResult.verdict === 'risky' ? 88 : fallbackResult.verdict === 'caution' ? 50 : 12,
         red_flags: savedScan.red_flags,
         shap_explanation: savedScan.shap_explanation,
+        ai_analysis: null,
+        disclaimer: RISK_ESTIMATE_DISCLAIMER,
         created_at: savedScan.created_at,
         notice: 'Heuristic engine evaluated (ML service offline)'
       });
@@ -314,9 +317,13 @@ if (!mlResponse.ok) {
       return res.json({
         scanId: savedScan.id,
         verdict: savedScan.verdict,
+        verdict_label: mapVerdictLabel(savedScan.verdict),
         confidence: savedScan.confidence_score || savedScan.confidence,
+        risk_score: fallbackResult.verdict === 'risky' ? 88 : fallbackResult.verdict === 'caution' ? 50 : 12,
         red_flags: savedScan.red_flags,
         shap_explanation: savedScan.shap_explanation,
+        ai_analysis: null,
+        disclaimer: RISK_ESTIMATE_DISCLAIMER,
         created_at: savedScan.created_at,
         notice: 'Heuristic engine evaluated (ML service returned error)'
       });
@@ -402,7 +409,8 @@ const getScans = async (req, res) => {
 
 const deleteScan = async (req, res) => {
   try {
-    const scanId = req.params.id;
+    const scanId = parsePositiveInt(req.params.id);
+    if (!scanId) return res.status(400).json({ error: 'Invalid scan ID' });
     const userId = req.user?.userId || req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     const success = await db.deleteScan(scanId, userId);
@@ -418,17 +426,21 @@ const deleteScan = async (req, res) => {
 
 const extractUrl = async (req, res) => {
   try {
-    const { url } = req.body;
-    if (!url) {
-      return res.status(400).json({ error: 'url parameter required' });
+    const { url } = req.body || {};
+    const safeUrl = isSafePublicHttpUrl(url);
+    if (!safeUrl) {
+      return res.status(400).json({ error: 'A valid public http(s) URL is required' });
     }
 
     const mlResponse = await fetch(`${ML_SERVICE_URL}/extract-url`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url })
+      body: JSON.stringify({ url: safeUrl })
     });
 
+    if (!mlResponse.ok) {
+      return res.status(400).json({ error: 'Could not extract text from job posting URL' });
+    }
     const data = await mlResponse.json();
     res.json(data);
   } catch (err) {
@@ -535,20 +547,9 @@ const csvEscape = (val) => {
 
 const exportScans = async (req, res) => {
   try {
-    let userId = req.user?.userId || req.user?.id;
+    const userId = req.user?.userId || req.user?.id;
     if (!userId) {
-      const authHeader = req.headers.authorization;
-      const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
-      const rawToken = bearerToken || req.query.token;
-      if (!rawToken) {
-        return res.status(401).json({ error: 'Authentication required' });
-      }
-      try {
-        const decoded = jwt.verify(String(rawToken), JWT_SECRET);
-        userId = decoded.userId || decoded.id;
-      } catch {
-        return res.status(401).json({ error: 'Invalid or expired token' });
-      }
+      return res.status(401).json({ error: 'Authentication required' });
     }
 
     const scans = await db.getScansByUserId(userId);
@@ -580,8 +581,10 @@ const exportScans = async (req, res) => {
 
 const updateScanStatus = async (req, res) => {
   try {
-    const scanId = req.params.id;
-    const userId = req.user?.id;
+    const scanId = parsePositiveInt(req.params.id);
+    if (!scanId) return res.status(400).json({ error: 'Invalid scan ID' });
+    const userId = req.user?.userId || req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     const { status } = req.body || {};
     const allowed = ['none', 'safe_to_apply', 'applied', 'reported_scam', 'avoided'];
     if (!allowed.includes(status)) {

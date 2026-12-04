@@ -4,6 +4,7 @@
 const { computeUnifiedScore, extractKeywords, SKILL_BANK, findPlaceholders, stripPlaceholders } = require('../utils/resumeScoring');
 const { db } = require('../config/db');
 const { isAiEnabled, generateJson } = require('../utils/aiClient');
+const { sanitizeHtmlFragment, parsePositiveInt, cleanString } = require('../utils/validate');
 
 const FREE_TEMPLATES = new Set(['clean_ats', 'modern']);
 const PREMIUM_TEMPLATES = new Set([
@@ -360,17 +361,28 @@ const matchResumeWithJd = async (req, res) => {
   }
 };
 
+const ALLOWED_DOC_EXTS = ['.pdf', '.docx', '.doc', '.txt'];
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+
 const parseDocument = async (req, res) => {
   try {
-    const { fileName, base64Data } = req.body;
+    const { fileName, base64Data } = req.body || {};
 
-    if (!base64Data || !fileName) {
+    if (typeof base64Data !== 'string' || typeof fileName !== 'string' || !base64Data.trim() || !fileName.trim()) {
       return res.status(400).json({ error: 'fileName and base64Data are required.' });
+    }
+
+    const safeFileName = cleanString(fileName, 255);
+    const lower = safeFileName.toLowerCase();
+    if (!ALLOWED_DOC_EXTS.some((ext) => lower.endsWith(ext))) {
+      return res.status(400).json({ error: 'Unsupported file type. Allowed: PDF, DOCX, DOC, TXT.' });
     }
 
     const cleanBase64 = base64Data.replace(/^data:[^;]+;base64,/, '');
     const buffer = Buffer.from(cleanBase64, 'base64');
-    const lower = fileName.toLowerCase();
+    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+      return res.status(400).json({ error: 'Document exceeds maximum allowed size (8 MB).' });
+    }
     let text = '';
 
     if (lower.endsWith('.pdf')) {
@@ -404,7 +416,7 @@ const parseDocument = async (req, res) => {
 
     if (!text || text.length < 5) {
       return res.status(422).json({
-        error: `Could not extract readable text from "${fileName}". The file may be image-only, scanned, or encrypted.`
+        error: `Could not extract readable text from "${safeFileName}". The file may be image-only, scanned, or encrypted.`
       });
     }
 
@@ -412,11 +424,11 @@ const parseDocument = async (req, res) => {
     return res.json({
       text,
       wordCount,
-      fileName
+      fileName: safeFileName
     });
   } catch (err) {
     console.error('[DOCUMENT PARSE CONTROLLER ERROR]:', err);
-    return res.status(500).json({ error: `Server failed to parse document: ${err.message}` });
+    return res.status(500).json({ error: 'Server failed to parse document.' });
   }
 };
 
@@ -498,7 +510,7 @@ const exportResumePdfHtml = async (req, res) => {
       }
     </style>
   </head>
-  <body>${renderedBodyHtml}</body>
+  <body>${sanitizeHtmlFragment(renderedBodyHtml)}</body>
 </html>`;
 
     res.json({ allowed: true, templateId, paperSize: safePaper, html });
@@ -1102,7 +1114,7 @@ User Answers: ${cleanAnswers || '(none)'}
 
 const listSavedResumes = async (req, res) => {
   try {
-    const userId = req.user?.id;
+    const userId = req.user?.userId || req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const profiles = await db.listUserResumeProfiles(userId);
     res.json({ profiles });
@@ -1114,7 +1126,7 @@ const listSavedResumes = async (req, res) => {
 
 const saveNamedResume = async (req, res) => {
   try {
-    const userId = req.user?.id;
+    const userId = req.user?.userId || req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const payload = req.body || {};
     if (!payload.builderData || typeof payload.builderData !== 'object') {
@@ -1130,9 +1142,11 @@ const saveNamedResume = async (req, res) => {
 
 const deleteSavedResume = async (req, res) => {
   try {
-    const userId = req.user?.id;
+    const userId = req.user?.userId || req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
-    const deleted = await db.deleteUserResumeProfile(req.params.id, userId);
+    const profileId = parsePositiveInt(req.params.id);
+    if (!profileId) return res.status(400).json({ error: 'Invalid resume profile ID' });
+    const deleted = await db.deleteUserResumeProfile(profileId, userId);
     if (!deleted) return res.status(404).json({ error: 'Resume profile not found' });
     res.json({ deleted: true });
   } catch (err) {

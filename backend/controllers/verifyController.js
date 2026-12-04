@@ -1,4 +1,5 @@
 const dns = require('dns').promises;
+const { cleanString } = require('../utils/validate');
 const {
   FREE_PROVIDERS,
   checkReachable,
@@ -9,9 +10,9 @@ const {
 
 const verifyCompany = async (req, res) => {
   try {
-    let { companyName = '', website = '' } = req.body;
-    companyName = (companyName || '').trim();
-    website = (website || '').trim();
+    let { companyName = '', website = '' } = req.body || {};
+    companyName = cleanString(companyName, 160);
+    website = cleanString(website, 255);
 
     let raw = website || companyName;
     if (!raw) {
@@ -90,8 +91,8 @@ const verifyCompany = async (req, res) => {
 
 const analyzeDomain = async (req, res) => {
   try {
-    const { email = '', domain: rawDomainInput = '' } = req.body;
-    let input = (email || rawDomainInput || '').trim().toLowerCase();
+    const { email = '', domain: rawDomainInput = '' } = req.body || {};
+    let input = cleanString(email || rawDomainInput, 255).toLowerCase();
     if (!input) {
       return res.status(400).json({ error: 'Valid email address or domain name is required' });
     }

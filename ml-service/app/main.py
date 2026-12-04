@@ -19,6 +19,7 @@ Each layer contributes to a 0-100 risk score. Final verdict thresholds:
 import os
 import re
 import socket
+import ipaddress
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -33,10 +34,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 # ─────────────────────────── App Setup ────────────────────────────────────────
+_is_prod = os.getenv("ENV", os.getenv("NODE_ENV", "")).lower() == "production"
 app = FastAPI(
     title="JobVerify ML Service",
     description="Multi-layer AI fraud detection for job postings.",
-    version="2.0.0"
+    version="2.0.0",
+    debug=False,
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
 )
 
 app.add_middleware(
@@ -76,7 +82,7 @@ load_artifacts()
 
 # ─────────────────────────── Schemas ──────────────────────────────────────────
 class TextInput(BaseModel):
-    text: str = Field(..., description="Full job posting text")
+    text: str = Field(..., min_length=1, max_length=30000, description="Full job posting text")
     has_company_logo: Optional[int] = Field(0, description="1 if logo present, 0 otherwise")
     has_questions: Optional[int] = Field(0, description="1 if screening questions present")
     telecommuting: Optional[int] = Field(0, description="1 if remote role")
@@ -103,7 +109,7 @@ class PredictionResult(BaseModel):
     layer_scores: Dict[str, float]
 
 class UrlExtractRequest(BaseModel):
-    url: str
+    url: str = Field(..., min_length=1, max_length=2048)
 
 class UrlExtractResponse(BaseModel):
     url: str
@@ -913,23 +919,46 @@ async def model_info():
         ],
     }
 
+def _validate_public_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("Unsupported URL scheme")
+    else:
+        url = "https://" + url
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Invalid URL")
+    host = parsed.hostname.lower()
+    if host in ("localhost", "0.0.0.0", "::1") or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("Blocked internal host")
+    try:
+        resolved = socket.getaddrinfo(host, None)
+        for item in resolved:
+            ip = ipaddress.ip_address(item[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                raise ValueError("Blocked non-public IP")
+    except socket.gaierror:
+        raise ValueError("Unresolvable host")
+    return url
+
+
 @app.post("/extract-url", response_model=UrlExtractResponse)
 async def extract_url_content(req: UrlExtractRequest):
-    url = req.url.strip()
-    if not url.startswith("http://") and not url.startswith("https://"):
-        url = "https://" + url
     try:
+        url = _validate_public_url(req.url)
         req_obj = urllib.request.Request(
             url, headers={"User-Agent": "Mozilla/5.0 JobVerify-Bot/2.0"}
         )
         with urllib.request.urlopen(req_obj, timeout=10) as response:
-            html = response.read().decode("utf-8", errors="ignore")
+            html = response.read(2 * 1024 * 1024).decode("utf-8", errors="ignore")
         parser = HTMLTextExtractor()
         parser.feed(html)
         raw = re.sub(r"\s+", " ", parser.get_text()).strip()
         return UrlExtractResponse(url=url, extracted_text=raw[:6000], word_count=len(raw.split()))
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not extract URL content: {str(e)}")
+        print(f"[WARN] URL extraction failed: {e}")
+        raise HTTPException(status_code=400, detail="Could not extract content from the provided URL.")
 
 
 @app.post("/predict", response_model=PredictionResult)

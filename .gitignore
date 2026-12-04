@@ -9,9 +9,13 @@ frontend/node_modules/
 .env.*.local
 backend/.env
 frontend/.env
+ml-service/.env
+*.pem
+*.key
 
-# Local Database & Runtime Data
+# Local Database, Backups & Runtime Data
 backend/data/db.json
+backend/backups/
 *.log
 npm-debug.log*
 

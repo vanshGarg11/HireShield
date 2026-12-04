@@ -1,21 +1,23 @@
 const { db } = require('../config/db');
+const { parsePositiveInt, cleanString } = require('../utils/validate');
 
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://127.0.0.1:8000';
 
 const submitFeedback = async (req, res) => {
   try {
-    const scanId = req.body.scanId ?? req.body.scan_id;
-    const wasCorrect = req.body.wasCorrect ?? req.body.was_correct;
-    const { comment } = req.body;
-    if (scanId === undefined || wasCorrect === undefined) {
-      return res.status(400).json({ error: 'scanId and wasCorrect are required' });
+    const rawScanId = req.body?.scanId ?? req.body?.scan_id;
+    const scanId = parsePositiveInt(rawScanId);
+    const wasCorrect = req.body?.wasCorrect ?? req.body?.was_correct;
+    const comment = cleanString(req.body?.comment, 1000);
+    if (!scanId || typeof wasCorrect !== 'boolean') {
+      return res.status(400).json({ error: 'Valid numeric scanId and boolean wasCorrect are required' });
     }
 
     await db.createFeedback({
       scanId,
       userId: req.user ? (req.user.userId || req.user.id) : null,
-      wasCorrect: Boolean(wasCorrect),
-      comment: comment || ''
+      wasCorrect,
+      comment
     });
 
     res.status(201).json({ message: 'Feedback recorded successfully' });
@@ -69,5 +71,3 @@ module.exports = {
   getStats,
   getModelInfo
 };
-
-

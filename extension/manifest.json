@@ -11,6 +11,7 @@
     "tabs"
   ],
   "host_permissions": [
+    "https://hire-shield-seven.vercel.app/*",
     "https://www.linkedin.com/*",
     "https://*.indeed.com/*",
     "https://www.glassdoor.com/*",

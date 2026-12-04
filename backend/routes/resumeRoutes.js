@@ -20,7 +20,7 @@ const router = express.Router();
 const aiRateLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 15 });
 
 router.post('/resume/match-jd', authenticate, matchResumeWithJd);
-router.post('/resume/parse-document', parseDocument);
+router.post('/resume/parse-document', authenticate, aiRateLimiter, parseDocument);
 router.post('/resume/export', authenticate, exportResumePdfHtml);
 router.post('/resume/enhance-bullets', authenticate, aiRateLimiter, enhanceBulletsServer);
 router.post('/resume/tailor', authenticate, aiRateLimiter, tailorResume);

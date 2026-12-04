@@ -121,7 +121,7 @@ const callGemini = async ({
   if (!apiKey) return null;
 
   const model = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const body = {
     contents: [{ role: 'user', parts: [{ text: String(prompt) }] }],
@@ -143,7 +143,10 @@ const callGemini = async ({
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
       body: JSON.stringify(body),
       signal: controller.signal
     });

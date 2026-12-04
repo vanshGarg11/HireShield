@@ -33,7 +33,7 @@ const loadFileDb = () => {
 
 const saveFileDb = (dbState) => {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(dbState, null, 2), 'utf8');
+    fs.writeFileSync(DB_FILE, JSON.stringify(dbState, null, 2), { encoding: 'utf8', mode: 0o600 });
   } catch (err) {
     console.error('[DB] Failed to save file DB:', err.message);
   }
@@ -42,15 +42,17 @@ const saveFileDb = (dbState) => {
 let fileDb = loadFileDb();
 
 // PostgreSQL Connection Pool (supports DATABASE_URL or discrete DB_* vars)
+const isProd = process.env.NODE_ENV === 'production';
 const useSsl =
   process.env.DB_SSL === 'true' ||
   (Boolean(process.env.DATABASE_URL) &&
     !/localhost|127\.0\.0\.1|@db:/i.test(process.env.DATABASE_URL));
+const sslRejectUnauthorized = process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
 
 const pool = process.env.DATABASE_URL
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
-      ssl: useSsl ? { rejectUnauthorized: false } : false,
+      ssl: useSsl ? { rejectUnauthorized: sslRejectUnauthorized } : false,
       connectionTimeoutMillis: 15000
     })
   : new Pool({
@@ -58,8 +60,8 @@ const pool = process.env.DATABASE_URL
       port: parseInt(process.env.DB_PORT || '5432', 10),
       database: process.env.DB_NAME || 'fake_job_detection',
       user: process.env.DB_USER || 'postgres',
-      password: process.env.DB_PASSWORD || 'password',
-      ssl: useSsl ? { rejectUnauthorized: false } : false,
+      password: process.env.DB_PASSWORD || (isProd ? undefined : 'password'),
+      ssl: useSsl ? { rejectUnauthorized: sslRejectUnauthorized } : false,
       connectionTimeoutMillis: 3000
     });
 
@@ -112,6 +114,7 @@ const initDb = async () => {
     `);
 
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE;`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE;`);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS payments (
@@ -186,7 +189,7 @@ const db = {
   async findUserById(id) {
     if (isPgConnected) {
       const res = await pool.query(
-        'SELECT id, email, full_name, phone, organization, role, usage_intent, created_at FROM users WHERE id = $1',
+        'SELECT id, email, full_name, phone, organization, role, usage_intent, is_admin, created_at FROM users WHERE id = $1',
         [id]
       );
       return res.rows[0] || null;
@@ -195,6 +198,16 @@ const db = {
     if (!user) return null;
     const { password_hash, ...safeUser } = user;
     return safeUser;
+  },
+
+  async isUserAdmin(id) {
+    if (!id) return false;
+    if (isPgConnected) {
+      const res = await pool.query('SELECT is_admin FROM users WHERE id = $1', [id]);
+      return Boolean(res.rows[0]?.is_admin);
+    }
+    const user = fileDb.users.find((u) => u.id === Number(id));
+    return Boolean(user?.is_admin);
   },
 
   async createUser(userData) {
@@ -324,8 +337,8 @@ const db = {
 
   async deleteScan(scanId, userId) {
     if (isPgConnected) {
-      await pool.query('DELETE FROM scans WHERE id = $1 AND user_id = $2', [scanId, userId]);
-      return true;
+      const res = await pool.query('DELETE FROM scans WHERE id = $1 AND user_id = $2', [scanId, userId]);
+      return res.rowCount > 0;
     }
     const idx = fileDb.scans.findIndex((s) => s.id === Number(scanId) && s.user_id === Number(userId));
     if (idx !== -1) {
@@ -743,6 +756,44 @@ const db = {
     fileDb.resumeProfiles.splice(idx, 1);
     saveFileDb(fileDb);
     return true;
+  },
+
+  async exportSnapshot() {
+    if (isPgConnected) {
+      const [usersRes, scansRes, feedbackRes, paymentsRes, resumesRes, profilesRes] = await Promise.all([
+        pool.query('SELECT id, email, full_name, phone, organization, role, usage_intent, is_premium, is_admin, created_at FROM users ORDER BY id'),
+        pool.query('SELECT * FROM scans ORDER BY id'),
+        pool.query('SELECT * FROM feedback ORDER BY id'),
+        pool.query('SELECT * FROM payments ORDER BY id'),
+        pool.query('SELECT * FROM resumes ORDER BY id'),
+        pool.query('SELECT * FROM resume_profiles ORDER BY id')
+      ]);
+      return {
+        exportedAt: new Date().toISOString(),
+        mode: 'postgresql',
+        tables: {
+          users: usersRes.rows,
+          scans: scansRes.rows,
+          feedback: feedbackRes.rows,
+          payments: paymentsRes.rows,
+          resumes: resumesRes.rows,
+          resume_profiles: profilesRes.rows
+        }
+      };
+    }
+
+    return {
+      exportedAt: new Date().toISOString(),
+      mode: 'file-fallback',
+      tables: {
+        users: (fileDb.users || []).map(({ password_hash, ...safe }) => safe),
+        scans: fileDb.scans || [],
+        feedback: fileDb.feedback || [],
+        payments: fileDb.payments || [],
+        resumes: fileDb.resumes || [],
+        resume_profiles: fileDb.resumeProfiles || []
+      }
+    };
   }
 };
 

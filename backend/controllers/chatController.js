@@ -3,12 +3,17 @@
  * Hybrid: Uses Gemini AI when GEMINI_API_KEY is configured, with rule-based fallback.
  */
 const { isAiEnabled, generateText } = require('../utils/aiClient');
+const { cleanString } = require('../utils/validate');
 
 const handleChatMessage = async (req, res) => {
   try {
-    const { message, currentScanContext } = req.body;
+    const { message: rawMessage, currentScanContext } = req.body || {};
+    if (typeof rawMessage !== 'string') {
+      return res.status(400).json({ error: 'Message must be a text string.' });
+    }
+    const message = cleanString(rawMessage, 2000);
 
-    if (!message || !message.trim()) {
+    if (!message) {
       return res.status(400).json({ error: 'Message cannot be empty.' });
     }
 
